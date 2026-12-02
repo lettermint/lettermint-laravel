@@ -2,6 +2,15 @@
 
 All notable changes to `lettermint-laravel` will be documented in this file.
 
+## 3.3.0 - 2026-12-02
+
+### What's Changed
+
+* ci: turn off Composer's install blocking in CI by @bjarn in https://github.com/lettermint/lettermint-laravel/pull/53
+* chore(deps): bump stefanzweifel/changelog-updater-action from 1.13.1 to 1.13.3 by @dependabot[bot] in https://github.com/lettermint/lettermint-laravel/pull/54
+
+**Full Changelog**: https://github.com/lettermint/lettermint-laravel/compare/3.2.0...3.3.0
+
 ## 3.1.0 - 2026-10-11
 
 ### What's Changed
