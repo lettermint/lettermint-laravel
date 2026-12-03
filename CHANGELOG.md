@@ -2,6 +2,14 @@
 
 All notable changes to `lettermint-laravel` will be documented in this file.
 
+## 3.4.0 - 2026-12-03
+
+### What's Changed
+
+* fix: key automatic idempotency on the queued send, not the content by @bjarn in https://github.com/lettermint/lettermint-laravel/pull/55
+
+**Full Changelog**: https://github.com/lettermint/lettermint-laravel/compare/3.3.0...3.4.0
+
 ## 3.3.0 - 2026-12-02
 
 ### What's Changed
