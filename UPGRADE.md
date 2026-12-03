@@ -1,7 +1,20 @@
 # Upgrade Guide
 
+- [Automatic idempotency keys per queued send](#automatic-idempotency-keys-per-queued-send)
 - [Upgrade from 2.x to 3.0](#upgrade-from-2x-to-30)
 - [Upgrade from v1 to v2](#upgrading-from-v1-to-v2)
+
+## Automatic idempotency keys per queued send
+
+With `'idempotency' => true`, the transport made the key from the content of the email: the subject, the recipients, the body and the sender. Two different emails with that content, for example the same notification with a new attachment, got the same key, and Lettermint rejected the second one with HTTP 409. Two identical emails within 24 hours were sent once.
+
+The key is now made from the queue job that sends the email. What changes:
+
+- A retried job still sends each email once.
+- Two jobs that send the same email both send it.
+- Emails sent outside a queue job get no automatic key. Set an `Idempotency-Key` header on an email that needs one.
+- The `idempotency_window` option has no effect any more. You can remove it.
+- `LettermintTransportFactory::resolveIdempotencyKey()` now takes the `Envelope` as its second argument. This matters only if you extend the transport.
 
 ## Upgrade from 2.x to 3.0
 

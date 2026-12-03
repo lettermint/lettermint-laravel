@@ -4,8 +4,12 @@ namespace Lettermint\Laravel;
 
 use GuzzleHttp\ClientInterface;
 use Illuminate\Contracts\Foundation\Application;
+use Illuminate\Queue\Events\JobExceptionOccurred;
+use Illuminate\Queue\Events\JobProcessed;
+use Illuminate\Queue\Events\JobProcessing;
 use Illuminate\Support\Facades\Mail;
 use Lettermint\Laravel\Exceptions\ApiTokenNotFoundException;
+use Lettermint\Laravel\Transport\JobContext;
 use Lettermint\Laravel\Transport\LettermintTransportFactory;
 use Lettermint\Lettermint;
 use Spatie\LaravelPackageTools\Package;
@@ -48,7 +52,17 @@ class LettermintServiceProvider extends PackageServiceProvider
                 throw ApiTokenNotFoundException::create();
             }
 
-            return new LettermintTransportFactory($app->make(Lettermint::class), $config);
+            return new LettermintTransportFactory($app->make(Lettermint::class), $config, $app->make(JobContext::class));
+        });
+
+        // The running queue job gives each email an automatic idempotency key
+        // that stays the same when the job is retried.
+        $events = $app->make('events');
+        $events->listen(JobProcessing::class, static function (JobProcessing $event) use ($app): void {
+            $app->make(JobContext::class)->start($event->job);
+        });
+        $events->listen([JobProcessed::class, JobExceptionOccurred::class], static function (JobProcessed|JobExceptionOccurred $event) use ($app): void {
+            $app->make(JobContext::class)->finish($event->job);
         });
     }
 
@@ -78,6 +92,8 @@ class LettermintServiceProvider extends PackageServiceProvider
             );
         });
         $this->app->alias(Lettermint::class, 'lettermint');
+
+        $this->app->singleton(JobContext::class);
     }
 
     /**
