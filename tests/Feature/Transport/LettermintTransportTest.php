@@ -618,63 +618,16 @@ it('does not send an Idempotency-Key when automatic idempotency is disabled', fu
     'truthy but not true' => [['idempotency' => 1]],
 ]);
 
-it('generates a content-based idempotency key with the default 24-hour window', function () {
-    $transport = new LettermintTransportFactory($this->lettermint, ['idempotency' => true]);
-
-    $email = lettermintTestEmail()
-        ->to(new Address('to@example.com', 'Acme'))
-        ->cc('cc@example.com')
-        ->html('<p>Test HTML body</p>');
-
-    $transport->send($email);
-
-    $expectedKey = hash('sha256', implode('|', [
-        'Hello world!',
-        '"Acme" <to@example.com>',
-        'cc@example.com',
-        '<p>Test HTML body</p>',
-        'from@example.com',
-    ]));
-
-    expect($this->http->lastRequest()['headers'])->toBe(['Idempotency-Key' => $expectedKey]);
-    expect($this->http->lastRequest()['data'])->toBe(lettermintPayload([
-        'to' => ['"Acme" <to@example.com>'],
-        'html' => '<p>Test HTML body</p>',
-        'cc' => ['cc@example.com'],
-    ]));
-});
-
-it('generates a time-bucketed idempotency key with a custom window', function () {
-    $transport = new LettermintTransportFactory($this->lettermint, ['idempotency' => true, 'idempotency_window' => 3600]);
-
-    $keyFor = fn (int $time) => hash('sha256', implode('|', [
-        'Hello world!',
-        'to@example.com',
-        'This is a Lettermint test mail.',
-        'from@example.com',
-        floor($time / 3600),
-    ]));
-
-    $before = time();
-    $transport->send(lettermintTestEmail());
-    $after = time();
-
-    expect($this->http->lastRequest()['headers']['Idempotency-Key'] ?? null)
-        ->toBeIn(array_unique([$keyFor($before), $keyFor($after)]));
-});
-
-it('generates the same idempotency key for identical content and a different key for different content', function () {
-    $transport = new LettermintTransportFactory($this->lettermint, ['idempotency' => true]);
+it('does not generate an automatic idempotency key outside a queue job', function (array $config) {
+    $transport = new LettermintTransportFactory($this->lettermint, $config);
 
     $transport->send(lettermintTestEmail());
-    $transport->send(lettermintTestEmail());
-    $transport->send(lettermintTestEmail()->subject('Another subject'));
 
-    $keys = array_map(fn (array $request) => $request['headers']['Idempotency-Key'], $this->http->requests);
-
-    expect($keys[0])->toBe($keys[1]);
-    expect($keys[2])->not->toBe($keys[0]);
-});
+    expect($this->http->lastRequest()['headers'])->toBe([]);
+})->with([
+    'automatic idempotency enabled' => [['idempotency' => true]],
+    'with the removed idempotency_window option' => [['idempotency' => true, 'idempotency_window' => 300]],
+]);
 
 it('sends every supported feature in a single payload', function () {
     $transport = new LettermintTransportFactory($this->lettermint, ['route_id' => 'transactional']);
@@ -793,7 +746,7 @@ it('sends through the container client and the configured mailer with the same p
 
     expect($http->requests)->toHaveCount(1)
         ->and($http->lastRequest()['data'])->toBe(lettermintPayload(['route' => 'transactional']))
-        ->and($http->lastRequest()['headers'])->toHaveKey('Idempotency-Key')
+        ->and($http->lastRequest()['headers'])->toBe([])
         ->and($http->lastRawRequest()->getHeaderLine('x-lettermint-token'))->toBe('container-token');
 });
 
@@ -897,7 +850,6 @@ it('does not reuse the previous message idempotency key', function () {
     [$first, $second] = $this->http->requests;
 
     expect($first['headers'])->toBe(['Idempotency-Key' => 'first-message-key']);
-    expect($second['headers']['Idempotency-Key'])
-        ->toBeString()
-        ->not->toBe('first-message-key');
+    // Outside a queue job there is no automatic key.
+    expect($second['headers'])->toBe([]);
 });

@@ -2,6 +2,7 @@
 
 namespace Lettermint\Laravel\Transport;
 
+use Lettermint\Exceptions\ConflictException;
 use Lettermint\Exceptions\LettermintException;
 use Lettermint\Lettermint;
 use LogicException;
@@ -36,7 +37,8 @@ class LettermintTransportFactory extends AbstractTransport
      */
     public function __construct(
         protected Lettermint $lettermint,
-        protected array $config = []
+        protected array $config = [],
+        protected ?JobContext $jobs = null,
     ) {
         parent::__construct();
     }
@@ -70,11 +72,12 @@ class LettermintTransportFactory extends AbstractTransport
         }
 
         $attachments = $this->getAttachments($email);
+        $idempotencyKey = $this->resolveIdempotencyKey($email, $envelope);
 
         try {
             $result = $this->lettermint->emails->send(
                 $this->buildPayload($email, $envelope, $attachments),
-                idempotencyKey: $this->resolveIdempotencyKey($email),
+                idempotencyKey: $idempotencyKey,
             );
             // get() rather than ->message_id: a response without the field
             // must not set an empty Message-ID.
@@ -89,15 +92,37 @@ class LettermintTransportFactory extends AbstractTransport
 
                 $message->setMessageId($formattedId);
             }
-        } catch (LettermintException $exception) {
-            // ApiException and UnexpectedResponseException carry the HTTP status
-            // as their code; exceptions raised before a response carry 0.
+        } catch (ConflictException $exception) {
+            if ($idempotencyKey === null || $email->getHeaders()->has('Idempotency-Key')) {
+                throw $this->transportException($exception);
+            }
+
+            // Only an attempt of the same job can use an automatic key, so the
+            // email may already have been sent. A new key could send it twice.
             throw new TransportException(
-                sprintf('Sending email via Lettermint API failed: %s', $exception->getMessage()),
+                sprintf(
+                    'Sending email via Lettermint API failed: %s An earlier attempt of this queued job already used its automatic idempotency key, so the email may already have been sent. Check the message in Lettermint before you send it again.',
+                    $exception->getMessage(),
+                ),
                 $exception->getCode(),
                 $exception
             );
+        } catch (LettermintException $exception) {
+            throw $this->transportException($exception);
         }
+    }
+
+    /**
+     * ApiException and UnexpectedResponseException carry the HTTP status as
+     * their code; exceptions raised before a response carry 0.
+     */
+    protected function transportException(LettermintException $exception): TransportException
+    {
+        return new TransportException(
+            sprintf('Sending email via Lettermint API failed: %s', $exception->getMessage()),
+            $exception->getCode(),
+            $exception
+        );
     }
 
     /**
@@ -202,47 +227,42 @@ class LettermintTransportFactory extends AbstractTransport
         return $attachments;
     }
 
-    protected function resolveIdempotencyKey(Email $email): ?string
+    /**
+     * The Idempotency-Key header of the email, or, with automatic idempotency,
+     * a key for the email in the running queue job.
+     *
+     * The automatic key identifies the send, not the content: a retry of the
+     * job sends the email with the same key, and the same email sent again by
+     * another job gets a new key. A key derived from the content would make
+     * Lettermint drop a second email with the same content, and reject a
+     * second email with the same key but different content (HTTP 409).
+     *
+     * Outside a queue job there is no automatic retry, so there is no
+     * automatic key.
+     */
+    protected function resolveIdempotencyKey(Email $email, Envelope $envelope): ?string
     {
-        // Always check for custom idempotency key in headers first - this overrides any config
+        // A custom idempotency key in the headers always overrides the config.
         $customIdempotencyKey = $email->getHeaders()->get('Idempotency-Key');
         if ($customIdempotencyKey) {
             return $customIdempotencyKey->getBodyAsString();
         }
 
-        // Check if automatic idempotency is enabled (default: false)
-        $automaticIdempotency = $this->config['idempotency'] ?? false;
-
-        if ($automaticIdempotency !== true) {
-            // Automatic idempotency disabled for this mailer
+        // Automatic idempotency is off unless the mailer sets it to true.
+        if (($this->config['idempotency'] ?? false) !== true) {
             return null;
         }
 
-        // Get idempotency window in seconds (default: 24 hours to match API retention)
-        $idempotencyWindow = $this->config['idempotency_window'] ?? 86400; // 24 hours in seconds
+        $recipients = array_unique(array_map(
+            fn (Address $address): string => strtolower($address->getAddress()),
+            $envelope->getRecipients(),
+        ));
+        sort($recipients);
 
-        // Generate stable idempotency key based on email content
-        // This ensures the same email content always generates the same key,
-        // making it safe for retries in queue workers
-        $keyParts = [
-            $email->getSubject() ?? '',
-            implode(',', $this->stringifyAddresses($email->getTo())),
-            implode(',', $this->stringifyAddresses($email->getCc())),
-            implode(',', $this->stringifyAddresses($email->getBcc())),
-            $email->getHtmlBody() ?? $email->getTextBody() ?? '',
-            // Include sender to differentiate between different sending contexts
-            $email->getFrom() ? $this->stringifyAddresses($email->getFrom())[0] ?? '' : '',
-        ];
-
-        // Only include timestamp if window is less than 24 hours
-        // This allows permanent deduplication when window matches API retention
-        if ($idempotencyWindow < 86400) {
-            // Include timestamp rounded to the configured window
-            $keyParts[] = floor(time() / $idempotencyWindow);
-        }
-
-        // Generate SHA256 hash of the content for the idempotency key
-        return hash('sha256', implode('|', array_filter($keyParts)));
+        return $this->jobs?->nextKey(serialize([
+            strtolower($envelope->getSender()->getAddress()),
+            $recipients,
+        ]));
     }
 
     /**

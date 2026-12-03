@@ -141,17 +141,22 @@ Mail::send('emails.welcome', $data, function ($message) {
 });
 ```
 
-Or let the transport derive a key from the email's content with the `idempotency` mailer option:
+Or let the transport add a key to every email that a queued job sends, with the `idempotency` mailer option:
 
 ```php
 'lettermint' => [
     'transport' => 'lettermint',
-    'idempotency' => true,          // Default: false
-    'idempotency_window' => 86400,  // Seconds; default: 24 hours
+    'idempotency' => true, // Default: false
 ],
 ```
 
-The automatic key is a hash of the subject, the recipients (to, cc, bcc), the body and the sender. With a window shorter than 24 hours, the key also includes the current time window, so the same email can be sent again in the next window. With the default window of 24 hours, which matches how long Lettermint keeps idempotency keys, identical emails are sent once.
+The automatic key identifies the send, not the content. It is made from the UUID of the queue job, the sender, the recipients, and how many emails the job sent to the same recipients before. So:
+
+- A retry of the job sends each email with the same key, and Lettermint does not send it twice. This also works when the retry sends to the recipients in another order.
+- The same email sent again by another job, for example an invitation that is sent again, gets a new key and is sent.
+- An email sent outside a queue job gets no automatic key, because nothing retries it automatically.
+
+When a retry renders an email differently than the first attempt did, for example a link with a new expiry time, Lettermint rejects the send with HTTP 409 and the transport throws a `TransportException` that says so. The earlier attempt may already have sent the email: check it in Lettermint before you send it again.
 
 An `Idempotency-Key` header always takes precedence. `'idempotency' => false` only disables the automatic key.
 
